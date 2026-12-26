@@ -18,8 +18,8 @@ async function startServer() {
     res.json({ status: "V-Astra AI Server is Running", timestamp: new Date().toISOString() });
   });
 
-  // Proxy-like routes or other server logic could go here
-  // For now, most logic is client-side with Firebase and Gemini
+  // Pure client-side BYOK: Gemini API requests are sent directly from the browser
+  // using the user's key stored in localStorage. No server-side API proxy is used.
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {

@@ -1,10 +1,16 @@
 import React, { useState, useEffect, useRef } from "react";
-import { MessageCircle, Plus, Menu, X, Send, Trash2, Bot, User as UserIcon, Zap, ExternalLink, Database, Grid3X3, Terminal, Sun, Moon, Settings } from "lucide-react";
+import { MessageCircle, Plus, Menu, X, Send, Trash2, Bot, User as UserIcon, Zap, ExternalLink, Database, Grid3X3, Terminal, Sun, Moon, Settings, Eye, EyeOff, KeyRound } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import ReactMarkdown from "react-markdown";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { getGeminiResponse } from "./lib/gemini";
+import {
+  getGeminiResponse,
+  getStoredGeminiKey,
+  setStoredGeminiKey,
+  clearStoredGeminiKey,
+  MissingApiKeyError,
+} from "./lib/gemini";
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -15,6 +21,7 @@ interface ChatMessage {
   content: string;
   role: "user" | "model";
   timestamp: string;
+  action?: "open_settings";
 }
 
 interface ChatSession {
@@ -47,6 +54,10 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [enableWebSearch, setEnableWebSearch] = useState<boolean>(true);
   const [isCapabilitiesExpanded, setIsCapabilitiesExpanded] = useState(false);
+  const [apiKey, setApiKey] = useState("");
+  const [tempApiKey, setTempApiKey] = useState("");
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [apiKeyStatus, setApiKeyStatus] = useState<"idle" | "saved" | "cleared">("idle");
   
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -81,6 +92,10 @@ export default function App() {
     } else {
       setShowNamePrompt(true);
     }
+
+    const savedKey = getStoredGeminiKey();
+    setApiKey(savedKey);
+    setTempApiKey(savedKey);
   }, []);
 
   useEffect(() => {
@@ -160,6 +175,39 @@ export default function App() {
     setShowNamePrompt(true);
   };
 
+  const handleSaveApiKey = () => {
+    const trimmed = tempApiKey.trim();
+    if (!trimmed) {
+      clearStoredGeminiKey();
+      setApiKey("");
+      setTempApiKey("");
+      setApiKeyStatus("cleared");
+      return;
+    }
+    setStoredGeminiKey(trimmed);
+    setApiKey(trimmed);
+    setTempApiKey(trimmed);
+    setApiKeyStatus("saved");
+  };
+
+  const handleClearApiKey = () => {
+    clearStoredGeminiKey();
+    setApiKey("");
+    setTempApiKey("");
+    setShowApiKey(false);
+    setApiKeyStatus("cleared");
+  };
+
+  const openSettingsModal = () => {
+    const currentKey = getStoredGeminiKey();
+    setTempName(username);
+    setApiKey(currentKey);
+    setTempApiKey(currentKey);
+    setShowApiKey(false);
+    setApiKeyStatus("idle");
+    setIsSettingsOpen(true);
+  };
+
   const getTimeBasedGreeting = (name: string) => {
     const hour = new Date().getHours();
     if (hour >= 5 && hour < 12) {
@@ -199,12 +247,28 @@ export default function App() {
       timestamp: new Date().toISOString(),
     };
 
+    const storedKey = getStoredGeminiKey();
+    if (!storedKey) {
+      const promptMsgObj: ChatMessage = {
+        id: crypto.randomUUID(),
+        content: "Please add your free Gemini API key in Settings to start chatting.",
+        role: "model",
+        timestamp: new Date().toISOString(),
+        action: "open_settings",
+      };
+      setMessages(prev => [...prev, userMsgObj, promptMsgObj]);
+      setInput("");
+      return;
+    }
+
     setMessages(prev => [...prev, userMsgObj]);
     setInput("");
     setIsLoading(true);
 
     try {
-      const history = messages.map(m => ({ role: m.role, content: m.content }));
+      const history = messages
+        .filter(m => !m.action)
+        .map(m => ({ role: m.role, content: m.content }));
       const aiResponse = await getGeminiResponse(userMessage, history, enableWebSearch);
 
       const aiMsgObj: ChatMessage = {
@@ -229,6 +293,23 @@ export default function App() {
 
     } catch (error) {
       console.error("Error in chat flow:", error);
+      const isMissingKey = error instanceof MissingApiKeyError;
+      const errMessage =
+        error instanceof Error && error.message
+          ? error.message
+          : "Unable to reach Gemini right now. Please try again.";
+      const isKeyIssue =
+        isMissingKey || /api key|invalid|permission|unauthorized/i.test(errMessage);
+      const errMsgObj: ChatMessage = {
+        id: crypto.randomUUID(),
+        content: isMissingKey
+          ? "Please add your free Gemini API key in Settings to start chatting."
+          : `Unable to get a response: ${errMessage}`,
+        role: "model",
+        timestamp: new Date().toISOString(),
+        ...(isKeyIssue ? { action: "open_settings" as const } : {}),
+      };
+      setMessages(prev => [...prev, errMsgObj]);
     } finally {
       setIsLoading(false);
     }
@@ -341,10 +422,7 @@ export default function App() {
           theme === "dark" ? "border-white/10 bg-white/[0.02]" : "border-black/5 bg-black/[0.01]"
         )}>
           <button 
-            onClick={() => {
-              setTempName(username);
-              setIsSettingsOpen(true);
-            }}
+            onClick={openSettingsModal}
             className={cn(
               "w-full flex items-center gap-4 p-4 rounded-2xl border transition-all text-left shadow-sm group",
               theme === "dark" 
@@ -474,6 +552,20 @@ export default function App() {
                 )}>
                   <ReactMarkdown>{message.content}</ReactMarkdown>
                 </div>
+                {message.role === "model" && message.action === "open_settings" && (
+                  <div className="mt-5">
+                    <button
+                      type="button"
+                      onClick={openSettingsModal}
+                      className={cn(
+                        "inline-flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs tracking-wide transition-all active:scale-95 bg-gradient-to-r from-[#00d4ff] to-[#1c32c4] text-white hover:opacity-90 border border-white/10 shadow-lg"
+                      )}
+                    >
+                      <Settings className="w-3.5 h-3.5" />
+                      <span>Open Settings</span>
+                    </button>
+                  </div>
+                )}
                 {message.role === "model" && (
                   <div className={cn(
                     "mt-4 pt-4 border-t text-xs font-bold tracking-wide",
@@ -621,7 +713,7 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="space-y-6 relative z-10">
+              <div className="space-y-6 relative z-10 max-h-[70vh] overflow-y-auto custom-scrollbar pr-1">
                 <div className="flex items-center justify-between p-4 rounded-2xl border bg-black/[0.02] border-black/5 dark:bg-white/[0.02] dark:border-white/5">
                   <div>
                      <p className="font-bold text-sm">Theme Mode</p>
@@ -688,6 +780,103 @@ export default function App() {
                         Save
                       </button>
                     </div>
+                  </div>
+                </div>
+
+                <div className={cn(
+                  "flex flex-col gap-4 p-5 rounded-2xl border",
+                  theme === "dark" ? "bg-white/[0.02] border-white/5" : "bg-black/[0.02] border-black/5"
+                )}>
+                  <div className={cn(
+                    "flex items-center justify-between border-b pb-3",
+                    theme === "dark" ? "border-white/5" : "border-black/5"
+                  )}>
+                    <div>
+                      <p className="font-bold text-sm flex items-center gap-2">
+                        <KeyRound className={cn("w-4 h-4", theme === "dark" ? "text-[#00d4ff]" : "text-[#1c32c4]")} />
+                        <span>Gemini API Key (BYOK)</span>
+                      </p>
+                      <p className="text-xs opacity-50 mt-0.5">
+                        Status:{" "}
+                        <span className={cn(
+                          "font-bold",
+                          apiKey
+                            ? (theme === "dark" ? "text-[#00d4ff]" : "text-[#1c32c4]")
+                            : "opacity-80"
+                        )}>
+                          {apiKeyStatus === "saved"
+                            ? "Saved locally"
+                            : apiKeyStatus === "cleared"
+                              ? "Removed"
+                              : apiKey
+                                ? "Configured"
+                                : "Not set"}
+                        </span>
+                      </p>
+                    </div>
+                    {(apiKey || tempApiKey) && (
+                      <button
+                        type="button"
+                        onClick={handleClearApiKey}
+                        className="px-3 py-1.5 rounded-xl text-xs font-bold transition-all active:scale-95 bg-red-500/10 hover:bg-red-500/20 text-red-500 border border-red-500/20"
+                      >
+                        Clear Key
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="vastra-byok-input"
+                      className="text-xs font-bold opacity-60 block"
+                    >
+                      API Key
+                    </label>
+                    <div className="flex gap-2">
+                      <div className="relative flex-1">
+                        <input
+                          id="vastra-byok-input"
+                          type={showApiKey ? "text" : "password"}
+                          value={tempApiKey}
+                          onChange={(e) => {
+                            setTempApiKey(e.target.value);
+                            if (apiKeyStatus !== "idle") setApiKeyStatus("idle");
+                          }}
+                          placeholder="Paste your Gemini API key..."
+                          autoComplete="off"
+                          spellCheck={false}
+                          className={cn(
+                            "w-full px-4 py-2 pr-10 rounded-xl border text-sm font-mono focus:ring-0 focus:outline-none transition-colors",
+                            theme === "dark"
+                              ? "bg-white/[0.05] border-white/10 focus:border-[#00d4ff]/40 text-white placeholder:text-white/30"
+                              : "bg-black/[0.02] border-black/5 focus:border-[#1c32c4]/30 text-black placeholder:text-black/30"
+                          )}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowApiKey(prev => !prev)}
+                          aria-label={showApiKey ? "Hide API key" : "Show API key"}
+                          className={cn(
+                            "absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg transition-colors",
+                            theme === "dark"
+                              ? "text-white/50 hover:text-white"
+                              : "text-black/50 hover:text-black"
+                          )}
+                        >
+                          {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSaveApiKey}
+                        className="px-4 py-2 rounded-xl font-bold text-xs transition-all active:scale-95 bg-gradient-to-r from-[#00d4ff] to-[#1c32c4] text-white hover:opacity-90"
+                      >
+                        Save
+                      </button>
+                    </div>
+                    <p className="text-[10px] opacity-50 leading-relaxed">
+                      Stored locally in your browser via <span className="font-mono">localStorage</span> and sent directly to Gemini (<span className="font-mono">gemini-3.5-flash-lite</span>).
+                    </p>
                   </div>
                 </div>
 
